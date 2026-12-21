@@ -10,6 +10,7 @@ from .const import CONF_AREA, CONF_TOKEN, DOMAIN, HISTORY_START
 
 _LOG = logging.getLogger(__name__)
 PLATFORMS = ["sensor"]
+WX_CHUNK_DAYS = 31   # days of weather history per Open-Meteo request (27 points × 3 variables); each chunk is saved as it arrives
 
 class Coordinator(DataUpdateCoordinator):
     """Hourly: refresh prices + weather forecast and predict with the last fit. Daily, on the first update after 02:00 local time
@@ -41,6 +42,16 @@ class Coordinator(DataUpdateCoordinator):
         cut = f"{dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=9):%Y-%m-%dT%H}"
         return {h: v for h, v in wx.items() if h >= cut}
 
+    def _fetch_wx(self, wx, start, end):
+        """Weather history start..end into `wx`, in small chunks saved one by one: the first run (~4 years) survives a timeout
+        part-way, and the next hourly update resumes from the last stored day instead of starting over."""
+        a = start
+        while a <= end:
+            b = min(end, a + dt.timedelta(days=WX_CHUNK_DAYS - 1))
+            wx.update(P.weather(a, b)); P._dump(self.wx_file, wx)
+            if (end - start).days > WX_CHUNK_DAYS: _LOG.info("Weather history stored up to %s (of %s)", b, end)
+            a = b + dt.timedelta(days=1)
+
     def _save_state(self, data):
         tmp = self.state_file + ".tmp"
         with open(tmp, "w") as f: json.dump({"model": self.model, "fitted": self.fitted.isoformat(), "fit_seconds": self.fit_seconds, "data": data}, f)
@@ -62,7 +73,7 @@ class Coordinator(DataUpdateCoordinator):
             except Exception as e: _LOG.warning("Neighbour prices unavailable (%s); the ridge model is used without them", e)
         if self.fitted is None or self.fitted < today and dt.datetime.now().hour >= 2:
             wx = self._load_wx()
-            try: wx.update(P.weather(dt.date.fromisoformat(max(k[:10] for k in wx)) if wx else start, today - dt.timedelta(days=1)))
+            try: self._fetch_wx(wx, dt.date.fromisoformat(max(k[:10] for k in wx)) if wx else start, today - dt.timedelta(days=1))
             except Exception as e:   # a few missing recent days don't matter for a refit; an empty or stale history does
                 fresh = wx and max(wx) >= f"{today - dt.timedelta(days=4)}"
                 _LOG.warning("Weather history unavailable (%s), %s", e, "refitting on what is stored" if fresh else "refit postponed")

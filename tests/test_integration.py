@@ -137,3 +137,20 @@ def test_metno_fallback():   # Open-Meteo down → the live forecast comes from 
 def test_sunpos():   # Stockholm: ~18.5 h day at midsummer, ~6 h at midwinter; sun up at noon, down at midnight
     s = P._sunpos(dt.datetime(2026, 6, 21, 11, tzinfo=dt.timezone.utc)); w = P._sunpos(dt.datetime(2026, 12, 21, 23, tzinfo=dt.timezone.utc))
     assert 18 < s[2] + s[1] < 19.5 and s[0] > 0.8 and 5.5 < w[3] < 7 and w[0] < 0
+
+def test_weather_history_resumes(tmp_path):   # a timeout part-way keeps the chunks already fetched; the next run starts from there
+    from types import SimpleNamespace
+    from custom_components.elprisprognos import Coordinator, WX_CHUNK_DAYS
+    import json
+    c, calls = SimpleNamespace(wx_file=str(tmp_path / "weather_v2.json")), []
+    start, end = dt.date(2023, 1, 1), dt.date(2023, 1, 1) + dt.timedelta(days=4 * WX_CHUNK_DAYS - 1)
+    def flaky(a, b, forecast=False):
+        calls.append(a)
+        if len(calls) == 3: raise TimeoutError("The read operation timed out")
+        return fake_weather(a, b)
+    wx = {}
+    with patch.object(P, "weather", flaky), pytest.raises(TimeoutError): Coordinator._fetch_wx(c, wx, start, end)
+    stored = json.load(open(c.wx_file))
+    assert max(stored)[:10] == str(start + dt.timedelta(days=2 * WX_CHUNK_DAYS - 1)) and len(stored) == 2 * WX_CHUNK_DAYS * 24
+    with patch.object(P, "weather", fake_weather): Coordinator._fetch_wx(c, stored, dt.date.fromisoformat(max(stored)[:10]), end)
+    assert max(json.load(open(c.wx_file)))[:10] == str(end) and all(b - a == dt.timedelta(days=WX_CHUNK_DAYS) for a, b in zip(calls, calls[1:]))

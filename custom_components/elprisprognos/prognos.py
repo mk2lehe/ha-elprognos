@@ -37,10 +37,10 @@ POINTS = [(p, k) for k, ps in (("w", WIND), ("t", TEMP), ("s", SUN), ("wts", RPT
 UA = {"User-Agent": "elprisprognos/0.1 github.com/AlexAsplund/ha-elprognos"}   # MET Norway wants a contact in the User-Agent
 _LOG = logging.getLogger(__name__)
 
-def _get(url, tries=3):
+def _get(url, tries=3, timeout=60):
     for i in range(tries):   # Open-Meteo sometimes answers with an empty body
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r: return json.load(r)
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r: return json.load(r)
         except Exception as e:
             if i == tries - 1: raise
             ra = str((getattr(e, "headers", None) or {}).get("Retry-After", ""))   # energy-charts: 429 + Retry-After ~20 s
@@ -76,7 +76,7 @@ def weather(start, end, forecast=False):
            f"{os.environ.get('OPEN_METEO_HISTORY', 'https://historical-forecast-api.open-meteo.com/v1/forecast?')}start_date={start}&end_date={end}"
     url = (base + "&timezone=GMT&wind_speed_unit=ms&hourly=wind_speed_100m,temperature_2m,shortwave_radiation"
            + "&latitude=" + ",".join(str(p[1]) for p in pts) + "&longitude=" + ",".join(str(p[2]) for p in pts))
-    res, out = _get(url), {}
+    res, out = _get(url, timeout=60 if forecast else 180), {}   # history: many points and days per request, the API can be slow
     var = {"w": "wind_speed_100m", "t": "temperature_2m", "s": "shortwave_radiation"}
     for ((name, *_), kinds), loc in zip(POINTS, res if isinstance(res, list) else [res]):
         h = loc["hourly"]
